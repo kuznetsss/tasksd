@@ -138,6 +138,10 @@ impl WrappedTaskTracker {
             inner: self.clone(),
         }
     }
+
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
 }
 
 pub struct SpawnerHandle {
@@ -156,7 +160,10 @@ impl SpawnerHandle {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+    use std::{
+        sync::atomic::{AtomicI32, AtomicUsize, Ordering},
+        time::Duration,
+    };
 
     use tokio::sync::Notify;
 
@@ -299,5 +306,34 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), t.join())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn len_returns_number_of_running_jobs() {
+        let t = WrappedTaskTracker::new(PanicHandler::new_aborting());
+        assert_eq!(t.len(), 0);
+        let notify = Arc::new(Notify::new());
+        let handle = t
+            .spawn({
+                let notify = notify.clone();
+                async move {
+                    notify.notified().await;
+                }
+            })
+            .unwrap();
+
+        assert!(!handle.is_finished());
+        assert_eq!(t.len(), 1);
+        notify.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(1), async move {
+            while !handle.is_finished() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(t.len(), 0);
     }
 }

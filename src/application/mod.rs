@@ -19,7 +19,7 @@ use std::{
 
 use anyhow::Result;
 use rustix::{path::Arg, process::Signal};
-use tokio::task::JoinSet;
+use tokio::{sync::broadcast, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, warn};
 
@@ -32,6 +32,12 @@ use session::Session;
 
 pub const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[derive(Debug, Clone)]
+pub enum ApplicationEvent {
+    ClientConnected,
+    ClientDisconnected { active_clients_number: usize },
+}
+
 #[derive(Debug)]
 pub struct Application {
     root_cancellation: CancellationToken,
@@ -42,10 +48,11 @@ pub struct Application {
     graceful_period: Duration,
     shutdown_trigger: ShutdownTrigger,
     session_jobs: Arc<WrappedTaskTracker>,
+    events_stream: broadcast::Sender<ApplicationEvent>,
 }
 
 impl Application {
-    pub fn new(cli_args: CliOptions, shutdown_trigger: ShutdownTrigger) -> Result<Self> {
+    pub fn new(cli_args: CliOptions, shutdown_trigger: ShutdownTrigger) -> Result<Arc<Self>> {
         info!(
             "Opening unix socket: {}",
             &cli_args
@@ -56,6 +63,8 @@ impl Application {
         let server = UnixSocketServer::new_unix_socket(&cli_args.unix_socket_path)?;
         let root_cancellation = CancellationToken::new();
         let accepting_cancellation = root_cancellation.child_token();
+        const EVENTS_STREAM_CHANNEL_CAPACITY: usize = 10;
+        let (events_stream, _) = broadcast::channel(EVENTS_STREAM_CHANNEL_CAPACITY);
         Ok(Self {
             root_cancellation,
             accepting_cancellation,
@@ -65,10 +74,12 @@ impl Application {
             graceful_period: Duration::from_secs(cli_args.graceful_period),
             shutdown_trigger,
             session_jobs: Arc::new(WrappedTaskTracker::new(PanicHandler::new_aborting())),
-        })
+            events_stream,
+        }
+        .into())
     }
 
-    pub async fn run(&self) {
+    pub async fn run(self: &Arc<Self>) {
         info!("Listening for incoming connection");
         let mut client_id = 0_usize;
         while let Some(connection) = self
@@ -85,9 +96,11 @@ impl Application {
             };
             let spawn_result = self.session_jobs.spawn({
                 let span = info_span!("client", client_id);
+                self.send_event(ApplicationEvent::ClientConnected);
                 let cancellation_token = self.root_cancellation.child_token();
                 let task_manager = self.task_manager.clone();
                 let shutdown_trigger = self.shutdown_trigger.clone();
+                let this = self.clone();
                 async move {
                     info!("Client connected");
                     let session = Session::new(
@@ -98,6 +111,11 @@ impl Application {
                     );
                     session.run().await;
                     info!("Connection closed");
+                    let running_jobs = this.session_jobs.len();
+                    assert!(running_jobs >= 1, "At least current job is running");
+                    this.send_event(ApplicationEvent::ClientDisconnected {
+                        active_clients_number: running_jobs - 1,
+                    });
                 }
                 .instrument(span)
             });
@@ -170,6 +188,13 @@ impl Application {
             Err(e) => {
                 warn!("Error joining shutdown jobs: {e}");
             }
+        }
+    }
+
+    fn send_event(&self, event: ApplicationEvent) {
+        let send_result = self.events_stream.send(event);
+        if let Err(e) = send_result {
+            warn!("Error sending application event: {e}");
         }
     }
 }

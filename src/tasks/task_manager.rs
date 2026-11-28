@@ -36,7 +36,7 @@ impl std::fmt::Display for TaskId {
 
 #[derive(Debug, Clone)]
 pub enum TaskManagerEvent {
-    NewTask,
+    TaskCreated,
     TaskFinished { running_tasks_number: usize },
 }
 
@@ -121,7 +121,7 @@ impl TaskManager {
         {
             let mut tasks = self.tasks.write().expect("RwLock is poisoned");
             tasks.add_running(task_id, task.clone(), exit_notification_gate_guard);
-            self.send_event(TaskManagerEvent::NewTask);
+            self.send_event(TaskManagerEvent::TaskCreated);
         }
         self.spawn_task_completion(completion_coroutines, task.clone(), task_id);
         Ok(CreatedTaskInfo {
@@ -645,9 +645,9 @@ mod tests {
         let CreatedTaskInfo { task: cat_task, .. } = tm.spawn("cat", &[], None).unwrap();
 
         let event = recv_event().await;
-        assert_matches!(event, TaskManagerEvent::NewTask);
+        assert_matches!(event, TaskManagerEvent::TaskCreated);
         let event = recv_event().await;
-        assert_matches!(event, TaskManagerEvent::NewTask);
+        assert_matches!(event, TaskManagerEvent::TaskCreated);
 
         ls_task.join().await;
 
