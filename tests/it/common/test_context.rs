@@ -68,6 +68,7 @@ impl TestContextBuilder {
             graceful_period: 1,
             quiet: false,
             log_file: None,
+            shutdown_period: None,
         };
         Self { cli_args }
     }
@@ -90,7 +91,7 @@ impl TestContextBuilder {
         Ok(TestContext {
             _tmp_dir: tmp_dir,
             socket_path,
-            app: Arc::new(app),
+            app,
             shutdown_handler: Some(shutdown_handler),
         })
     }

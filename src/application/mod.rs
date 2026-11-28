@@ -4,6 +4,7 @@ mod handler;
 mod logger;
 mod session;
 mod shutdown_handler;
+mod shutdown_timer;
 mod subscriber;
 mod subscription_registry;
 

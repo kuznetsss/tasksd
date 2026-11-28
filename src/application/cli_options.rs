@@ -27,4 +27,8 @@ pub struct CliOptions {
     /// Log to file
     #[arg(short = 'l', long)]
     pub log_file: Option<PathBuf>,
+
+    /// Period in seconds to shutdown after no task is running and no client is connected
+    #[arg(short = 's', long)]
+    pub shutdown_period: Option<usize>
 }

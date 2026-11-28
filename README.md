@@ -80,9 +80,11 @@ A few reasons:
     once both races are fixed
 - [x] Refactor event-ordering gates: make `Task` gate-free
 - [ ] shutdown period cli option - when to shutdown if there are no tasks running and no clients connected
-    - Create an events stream in TaskManager providing update of the number of tasks running
-    - Same for Application providing stream of the number of running sessions
-    - Shutdown timer consumes both streams
+    - Fix race in clients counting
+    - Improve the code for shutdown timer
+    - Complete test cases for shutdown timer
+    - Use shutdown timer in application
+    - Add integration tests
 - [ ] Support graceful shutdown by `SIGTERM`
 - [ ] Switch output stream to Vec<u8>
 - [ ] Use `thiserror` crate
