@@ -1,4 +1,5 @@
 mod cli_options;
+mod client_counter;
 mod error;
 mod handler;
 mod logger;
@@ -9,22 +10,24 @@ mod subscriber;
 mod subscription_registry;
 
 pub use cli_options::CliOptions;
+pub use client_counter::ClientsConnectedNumber;
 pub use error::ApplicationError;
 pub use logger::setup_logger;
 pub use shutdown_handler::{Armed, ShutdownHandler, ShutdownTrigger, ShuttingDown};
 
 use std::{
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
 use anyhow::Result;
 use rustix::{path::Arg, process::Signal};
-use tokio::{sync::broadcast, task::JoinSet};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, warn};
 
 use crate::{
+    application::client_counter::ClientCounter,
     tasks::TaskManager,
     transport::UnixSocketServer,
     utils::tracker::{PanicHandler, WrappedTaskTracker},
@@ -32,9 +35,6 @@ use crate::{
 use session::Session;
 
 pub const KILL_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[derive(Debug, Clone)]
-pub struct ClientsConnectedNumber(usize);
 
 #[derive(Debug)]
 pub struct Application {
@@ -46,7 +46,7 @@ pub struct Application {
     graceful_period: Duration,
     shutdown_trigger: ShutdownTrigger,
     session_jobs: Arc<WrappedTaskTracker>,
-    clients_connected_stream: broadcast::Sender<ClientsConnectedNumber>,
+    client_counter: Mutex<ClientCounter>,
 }
 
 impl Application {
@@ -61,8 +61,6 @@ impl Application {
         let server = UnixSocketServer::new_unix_socket(&cli_args.unix_socket_path)?;
         let root_cancellation = CancellationToken::new();
         let accepting_cancellation = root_cancellation.child_token();
-        const EVENTS_STREAM_CHANNEL_CAPACITY: usize = 10;
-        let (clients_connected_stream, _) = broadcast::channel(EVENTS_STREAM_CHANNEL_CAPACITY);
         Ok(Self {
             root_cancellation,
             accepting_cancellation,
@@ -72,7 +70,7 @@ impl Application {
             graceful_period: Duration::from_secs(cli_args.graceful_period),
             shutdown_trigger,
             session_jobs: Arc::new(WrappedTaskTracker::new(PanicHandler::new_aborting())),
-            clients_connected_stream,
+            client_counter: ClientCounter::new().into(),
         }
         .into())
     }
@@ -94,11 +92,10 @@ impl Application {
             };
             let spawn_result = self.session_jobs.spawn({
                 let span = info_span!("client", client_id);
-                self.send_event(ClientsConnectedNumber(self.session_jobs.len()));
                 let cancellation_token = self.root_cancellation.child_token();
                 let task_manager = self.task_manager.clone();
                 let shutdown_trigger = self.shutdown_trigger.clone();
-                let this = self.clone();
+                let client_counter_guard = ClientsCounterGuard::new(self.clone());
                 async move {
                     info!("Client connected");
                     let session = Session::new(
@@ -109,9 +106,7 @@ impl Application {
                     );
                     session.run().await;
                     info!("Connection closed");
-                    let running_jobs = this.session_jobs.len();
-                    assert!(running_jobs >= 1, "At least current job is running");
-                    this.send_event(ClientsConnectedNumber(running_jobs - 1));
+                    drop(client_counter_guard);
                 }
                 .instrument(span)
             });
@@ -186,13 +181,6 @@ impl Application {
             }
         }
     }
-
-    fn send_event(&self, event: ClientsConnectedNumber) {
-        let send_result = self.clients_connected_stream.send(event);
-        if let Err(e) = send_result {
-            warn!("Error sending application event: {e}");
-        }
-    }
 }
 
 impl Drop for Application {
@@ -205,5 +193,23 @@ impl Drop for Application {
                 .load(std::sync::atomic::Ordering::Relaxed),
             "Application is dropped without calling shutdown()"
         );
+    }
+}
+
+#[derive(Debug)]
+struct ClientsCounterGuard {
+    application: Arc<Application>,
+}
+
+impl ClientsCounterGuard {
+    fn new(application: Arc<Application>) -> Self {
+        application.client_counter.lock().unwrap().increment();
+        Self { application }
+    }
+}
+
+impl Drop for ClientsCounterGuard {
+    fn drop(&mut self) {
+        self.application.client_counter.lock().unwrap().decrement();
     }
 }
