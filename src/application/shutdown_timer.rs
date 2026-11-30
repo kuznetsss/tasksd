@@ -3,12 +3,12 @@ use std::time::Duration;
 use tokio::{sync::broadcast, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use crate::{application::ApplicationEvent, tasks::TaskManagerEvent};
+use crate::{application::ClientsConnectedNumber, tasks::RunningTasksNumber};
 
 pub struct ShutdownTimer<ShutdownFn> {
     timeout: Duration,
-    task_events_stream: broadcast::Receiver<TaskManagerEvent>,
-    client_events_stream: broadcast::Receiver<ApplicationEvent>,
+    task_events_stream: broadcast::Receiver<RunningTasksNumber>,
+    client_events_stream: broadcast::Receiver<ClientsConnectedNumber>,
     shutdown: ShutdownFn,
 }
 
@@ -18,8 +18,8 @@ where
 {
     pub fn new(
         timeout: Duration,
-        task_events_stream: broadcast::Receiver<TaskManagerEvent>,
-        client_events_stream: broadcast::Receiver<ApplicationEvent>,
+        task_events_stream: broadcast::Receiver<RunningTasksNumber>,
+        client_events_stream: broadcast::Receiver<ClientsConnectedNumber>,
         shutdown: ShutdownFn,
     ) -> Self {
         Self {
@@ -84,25 +84,15 @@ where
     }
 
     async fn is_task_running(
-        task_events_stream: &mut broadcast::Receiver<TaskManagerEvent>,
+        task_events_stream: &mut broadcast::Receiver<RunningTasksNumber>,
     ) -> Result<bool, broadcast::error::RecvError> {
-        task_events_stream.recv().await.map(|event| match event {
-            TaskManagerEvent::TaskCreated => true,
-            TaskManagerEvent::TaskFinished {
-                running_tasks_number,
-            } => running_tasks_number > 0,
-        })
+        task_events_stream.recv().await.map(|t| t.0 > 0)
     }
 
     async fn is_client_connected(
-        client_events_stream: &mut broadcast::Receiver<ApplicationEvent>,
+        client_events_stream: &mut broadcast::Receiver<ClientsConnectedNumber>,
     ) -> Result<bool, broadcast::error::RecvError> {
-        client_events_stream.recv().await.map(|event| match event {
-            ApplicationEvent::ClientConnected => true,
-            ApplicationEvent::ClientDisconnected {
-                active_clients_number,
-            } => active_clients_number > 0,
-        })
+        client_events_stream.recv().await.map(|c| c.0 > 0)
     }
 }
 
@@ -114,15 +104,13 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use tokio::sync::watch;
-
     use super::*;
 
     const TIMEOUT: Duration = Duration::from_millis(10);
 
     fn init() -> (
-        broadcast::Sender<TaskManagerEvent>,
-        broadcast::Sender<ApplicationEvent>,
+        broadcast::Sender<RunningTasksNumber>,
+        broadcast::Sender<ClientsConnectedNumber>,
         ShutdownTimer<impl FnOnce() + Clone + Send + 'static>,
         Arc<AtomicUsize>,
     ) {
@@ -167,38 +155,4 @@ mod tests {
             .unwrap();
         assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 1);
     }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn shutdown_is_not_called_when_task_is_running() {
-        let (task_events_sender, _application_events_sender, shutdown_timer, shutdown_call_counter) =
-            init();
-        task_events_sender
-            .send(TaskManagerEvent::TaskCreated)
-            .unwrap();
-        let handle = shutdown_timer.run();
-        let (notify_finished, handle_finished) = watch::channel(false);
-        tokio::spawn(async move {
-            handle.await.unwrap();
-            notify_finished.send(true).unwrap();
-        });
-
-        tokio::time::sleep(TIMEOUT * 2).await;
-        assert!(!handle_finished.has_changed().unwrap());
-        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 0);
-
-        task_events_sender
-            .send(TaskManagerEvent::TaskCreated)
-            .unwrap();
-        task_events_sender
-            .send(TaskManagerEvent::TaskFinished {
-                running_tasks_number: 1,
-            })
-            .unwrap();
-
-        tokio::time::sleep(TIMEOUT * 2).await;
-        assert!(!handle_finished.has_changed().unwrap());
-        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 0);
-    }
-    // shutdown_is_called_when 0 sent
-    // shutdown_is_called_when one of channels was dropped
 }

@@ -35,10 +35,7 @@ impl std::fmt::Display for TaskId {
 }
 
 #[derive(Debug, Clone)]
-pub enum TaskManagerEvent {
-    TaskCreated,
-    TaskFinished { running_tasks_number: usize },
-}
+pub struct RunningTasksNumber(pub usize);
 
 #[derive(Debug)]
 pub struct TaskManager {
@@ -46,7 +43,7 @@ pub struct TaskManager {
     tasks: RwLock<TaskRegistry>,
     next_id: AtomicUsize,
     completion_coroutines: Mutex<Option<WrappedTaskTracker>>,
-    events_stream: broadcast::Sender<TaskManagerEvent>,
+    running_tasks_number_stream: broadcast::Sender<RunningTasksNumber>,
 }
 
 #[derive(Debug)]
@@ -82,7 +79,7 @@ impl TaskManager {
     pub fn new(task_output_buffer_capacity: usize) -> Arc<Self> {
         const FINISHED_TASKS_CAPACITY: usize = 100;
         const EVENTS_STREAM_CHANNEL_CAPACITY: usize = 8;
-        let (events_stream, _) = broadcast::channel(EVENTS_STREAM_CHANNEL_CAPACITY);
+        let (running_tasks_number_stream, _) = broadcast::channel(EVENTS_STREAM_CHANNEL_CAPACITY);
         Arc::new(Self {
             task_output_buffer_capacity,
             tasks: RwLock::new(TaskRegistry::new(FINISHED_TASKS_CAPACITY)),
@@ -90,7 +87,7 @@ impl TaskManager {
             completion_coroutines: Mutex::new(Some(WrappedTaskTracker::new(
                 PanicHandler::new_aborting(),
             ))),
-            events_stream,
+            running_tasks_number_stream,
         })
     }
 
@@ -121,7 +118,7 @@ impl TaskManager {
         {
             let mut tasks = self.tasks.write().expect("RwLock is poisoned");
             tasks.add_running(task_id, task.clone(), exit_notification_gate_guard);
-            self.send_event(TaskManagerEvent::TaskCreated);
+            self.send_event(RunningTasksNumber(tasks.iter_running().len()));
         }
         self.spawn_task_completion(completion_coroutines, task.clone(), task_id);
         Ok(CreatedTaskInfo {
@@ -192,8 +189,8 @@ impl TaskManager {
         list
     }
 
-    pub fn events_stream(&self) -> broadcast::Receiver<TaskManagerEvent> {
-        self.events_stream.subscribe()
+    pub fn events_stream(&self) -> broadcast::Receiver<RunningTasksNumber> {
+        self.running_tasks_number_stream.subscribe()
     }
 
     fn spawn_task_completion(
@@ -209,16 +206,14 @@ impl TaskManager {
                     let finished_task = task.join().await;
                     let mut tasks = this.tasks.write().unwrap();
                     tasks.mark_finished(task_id, finished_task);
-                    this.send_event(TaskManagerEvent::TaskFinished {
-                        running_tasks_number: tasks.iter_running().len(),
-                    });
+                    this.send_event(RunningTasksNumber(tasks.iter_running().len()));
                 }
             })
             .expect("Should never happen because of mutex");
     }
 
-    fn send_event(&self, event: TaskManagerEvent) {
-        let send_result = self.events_stream.send(event);
+    fn send_event(&self, event: RunningTasksNumber) {
+        let send_result = self.running_tasks_number_stream.send(event);
         if let Err(e) = send_result {
             warn!("Error sending task manager event: {e}");
         }
@@ -645,19 +640,14 @@ mod tests {
         let CreatedTaskInfo { task: cat_task, .. } = tm.spawn("cat", &[], None).unwrap();
 
         let event = recv_event().await;
-        assert_matches!(event, TaskManagerEvent::TaskCreated);
+        assert_matches!(event, RunningTasksNumber(1));
         let event = recv_event().await;
-        assert_matches!(event, TaskManagerEvent::TaskCreated);
+        assert_matches!(event, RunningTasksNumber(2));
 
         ls_task.join().await;
 
         let event = recv_event().await;
-        assert_matches!(
-            event,
-            TaskManagerEvent::TaskFinished {
-                running_tasks_number: 1
-            }
-        );
+        assert_matches!(event, RunningTasksNumber(1));
 
         cat_task.send_signal(Signal::KILL).unwrap();
         tokio::time::timeout(Duration::from_secs(1), cat_task.join())
@@ -665,12 +655,7 @@ mod tests {
             .unwrap();
 
         let event = recv_event().await;
-        assert_matches!(
-            event,
-            TaskManagerEvent::TaskFinished {
-                running_tasks_number: 0
-            }
-        );
+        assert_matches!(event, RunningTasksNumber(0));
 
         tm.join().await;
     }

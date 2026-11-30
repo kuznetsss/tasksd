@@ -34,10 +34,7 @@ use session::Session;
 pub const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
-pub enum ApplicationEvent {
-    ClientConnected,
-    ClientDisconnected { active_clients_number: usize },
-}
+pub struct ClientsConnectedNumber(usize);
 
 #[derive(Debug)]
 pub struct Application {
@@ -49,7 +46,7 @@ pub struct Application {
     graceful_period: Duration,
     shutdown_trigger: ShutdownTrigger,
     session_jobs: Arc<WrappedTaskTracker>,
-    events_stream: broadcast::Sender<ApplicationEvent>,
+    clients_connected_stream: broadcast::Sender<ClientsConnectedNumber>,
 }
 
 impl Application {
@@ -65,7 +62,7 @@ impl Application {
         let root_cancellation = CancellationToken::new();
         let accepting_cancellation = root_cancellation.child_token();
         const EVENTS_STREAM_CHANNEL_CAPACITY: usize = 10;
-        let (events_stream, _) = broadcast::channel(EVENTS_STREAM_CHANNEL_CAPACITY);
+        let (clients_connected_stream, _) = broadcast::channel(EVENTS_STREAM_CHANNEL_CAPACITY);
         Ok(Self {
             root_cancellation,
             accepting_cancellation,
@@ -75,7 +72,7 @@ impl Application {
             graceful_period: Duration::from_secs(cli_args.graceful_period),
             shutdown_trigger,
             session_jobs: Arc::new(WrappedTaskTracker::new(PanicHandler::new_aborting())),
-            events_stream,
+            clients_connected_stream,
         }
         .into())
     }
@@ -97,7 +94,7 @@ impl Application {
             };
             let spawn_result = self.session_jobs.spawn({
                 let span = info_span!("client", client_id);
-                self.send_event(ApplicationEvent::ClientConnected);
+                self.send_event(ClientsConnectedNumber(self.session_jobs.len()));
                 let cancellation_token = self.root_cancellation.child_token();
                 let task_manager = self.task_manager.clone();
                 let shutdown_trigger = self.shutdown_trigger.clone();
@@ -114,9 +111,7 @@ impl Application {
                     info!("Connection closed");
                     let running_jobs = this.session_jobs.len();
                     assert!(running_jobs >= 1, "At least current job is running");
-                    this.send_event(ApplicationEvent::ClientDisconnected {
-                        active_clients_number: running_jobs - 1,
-                    });
+                    this.send_event(ClientsConnectedNumber(running_jobs - 1));
                 }
                 .instrument(span)
             });
@@ -192,8 +187,8 @@ impl Application {
         }
     }
 
-    fn send_event(&self, event: ApplicationEvent) {
-        let send_result = self.events_stream.send(event);
+    fn send_event(&self, event: ClientsConnectedNumber) {
+        let send_result = self.clients_connected_stream.send(event);
         if let Err(e) = send_result {
             warn!("Error sending application event: {e}");
         }
