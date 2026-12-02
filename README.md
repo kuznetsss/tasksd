@@ -80,8 +80,6 @@ A few reasons:
     once both races are fixed
 - [x] Refactor event-ordering gates: make `Task` gate-free
 - [ ] shutdown period cli option - when to shutdown if there are no tasks running and no clients connected
-    - Add tests for client counter
-    - Choose between watch and broadcast
     - Improve the code for shutdown timer
     - Complete test cases for shutdown timer
     - Use shutdown timer in application

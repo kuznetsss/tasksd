@@ -1,14 +1,14 @@
 use std::time::Duration;
 
-use tokio::{sync::broadcast, task::JoinHandle};
+use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{application::ClientsConnectedNumber, tasks::RunningTasksNumber};
 
 pub struct ShutdownTimer<ShutdownFn> {
     timeout: Duration,
-    task_events_stream: broadcast::Receiver<RunningTasksNumber>,
-    client_events_stream: broadcast::Receiver<ClientsConnectedNumber>,
+    task_events_stream: watch::Receiver<RunningTasksNumber>,
+    client_events_stream: watch::Receiver<ClientsConnectedNumber>,
     shutdown: ShutdownFn,
 }
 
@@ -18,8 +18,8 @@ where
 {
     pub fn new(
         timeout: Duration,
-        task_events_stream: broadcast::Receiver<RunningTasksNumber>,
-        client_events_stream: broadcast::Receiver<ClientsConnectedNumber>,
+        task_events_stream: watch::Receiver<RunningTasksNumber>,
+        client_events_stream: watch::Receiver<ClientsConnectedNumber>,
         shutdown: ShutdownFn,
     ) -> Self {
         Self {
@@ -64,13 +64,13 @@ where
                         }
 
                         tokio::select! {
-                            t = Self::is_task_running(&mut task_events_stream) => {
+                            t = is_task_running(&mut task_events_stream) => {
                                 match t {
                                     Ok(t) => tasks_running = t,
                                     Err(_) => break,
                                 }
                             }
-                            c = Self::is_client_connected(&mut client_events_stream) => {
+                            c = is_client_connected(&mut client_events_stream) => {
                                 match c {
                                     Ok(c) => clients_connected = c,
                                     Err(_) => break,
@@ -82,18 +82,20 @@ where
                 .await;
         })
     }
+}
 
-    async fn is_task_running(
-        task_events_stream: &mut broadcast::Receiver<RunningTasksNumber>,
-    ) -> Result<bool, broadcast::error::RecvError> {
-        task_events_stream.recv().await.map(|t| t.0 > 0)
-    }
+async fn is_task_running(
+    task_events_stream: &mut watch::Receiver<RunningTasksNumber>,
+) -> Result<bool, watch::error::RecvError> {
+    task_events_stream.changed().await?;
+    Ok(task_events_stream.borrow().0 > 0)
+}
 
-    async fn is_client_connected(
-        client_events_stream: &mut broadcast::Receiver<ClientsConnectedNumber>,
-    ) -> Result<bool, broadcast::error::RecvError> {
-        client_events_stream.recv().await.map(|c| c.0 > 0)
-    }
+async fn is_client_connected(
+    client_events_stream: &mut watch::Receiver<ClientsConnectedNumber>,
+) -> Result<bool, watch::error::RecvError> {
+    client_events_stream.changed().await?;
+    Ok(client_events_stream.borrow().0 > 0)
 }
 
 #[cfg(test)]
@@ -109,15 +111,14 @@ mod tests {
     const TIMEOUT: Duration = Duration::from_millis(10);
 
     fn init() -> (
-        broadcast::Sender<RunningTasksNumber>,
-        broadcast::Sender<ClientsConnectedNumber>,
+        watch::Sender<RunningTasksNumber>,
+        watch::Sender<ClientsConnectedNumber>,
         ShutdownTimer<impl FnOnce() + Clone + Send + 'static>,
         Arc<AtomicUsize>,
     ) {
-        const CHANNEL_CAPACITY: usize = 10;
-        let (task_events_sender, task_events_receiver) = broadcast::channel(CHANNEL_CAPACITY);
+        let (task_events_sender, task_events_receiver) = watch::channel(RunningTasksNumber(0));
         let (application_events_sender, application_events_receiver) =
-            broadcast::channel(CHANNEL_CAPACITY);
+            watch::channel(ClientsConnectedNumber(0));
         let shutdown_call_counter = Arc::new(AtomicUsize::new(0));
         let shutdown_timer = ShutdownTimer::new(
             TIMEOUT,
