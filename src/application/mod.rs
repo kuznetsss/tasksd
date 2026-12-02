@@ -22,7 +22,7 @@ use std::{
 
 use anyhow::Result;
 use rustix::{path::Arg, process::Signal};
-use tokio::task::JoinSet;
+use tokio::{sync::watch, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, warn};
 
@@ -48,6 +48,8 @@ pub struct Application {
     session_jobs: Arc<WrappedTaskTracker>,
     client_counter: Mutex<ClientCounter>,
 }
+
+pub type ClientsConnectedNumberStream = watch::Receiver<ClientsConnectedNumber>;
 
 impl Application {
     pub fn new(cli_args: CliOptions, shutdown_trigger: ShutdownTrigger) -> Result<Arc<Self>> {

@@ -75,6 +75,8 @@ pub struct RunningTaskHandle {
     pub exit_notification_gate: TaskExitNotificationGate,
 }
 
+pub type RunningTasksNumberStream = watch::Receiver<RunningTasksNumber>;
+
 impl TaskManager {
     pub fn new(task_output_buffer_capacity: usize) -> Arc<Self> {
         const FINISHED_TASKS_CAPACITY: usize = 100;
@@ -188,7 +190,7 @@ impl TaskManager {
         list
     }
 
-    pub fn running_tasks_number_stream(&self) -> watch::Receiver<RunningTasksNumber> {
+    pub fn running_tasks_number_stream(&self) -> RunningTasksNumberStream {
         self.running_tasks_number_stream.subscribe()
     }
 

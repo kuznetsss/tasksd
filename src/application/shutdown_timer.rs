@@ -3,12 +3,12 @@ use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use crate::{application::ClientsConnectedNumber, tasks::RunningTasksNumber};
+use crate::{application::ClientsConnectedNumberStream, tasks::RunningTasksNumberStream};
 
 pub struct ShutdownTimer<ShutdownFn> {
     timeout: Duration,
-    task_events_stream: watch::Receiver<RunningTasksNumber>,
-    client_events_stream: watch::Receiver<ClientsConnectedNumber>,
+    tasks_number_stream: RunningTasksNumberStream,
+    clients_connected_stream: ClientsConnectedNumberStream,
     shutdown: ShutdownFn,
 }
 
@@ -18,21 +18,21 @@ where
 {
     pub fn new(
         timeout: Duration,
-        task_events_stream: watch::Receiver<RunningTasksNumber>,
-        client_events_stream: watch::Receiver<ClientsConnectedNumber>,
+        tasks_number_stream: RunningTasksNumberStream,
+        clients_connected_stream: ClientsConnectedNumberStream,
         shutdown: ShutdownFn,
     ) -> Self {
         Self {
             timeout,
-            task_events_stream,
-            client_events_stream,
+            tasks_number_stream,
+            clients_connected_stream,
             shutdown,
         }
     }
 
     pub fn run(self) -> JoinHandle<()> {
-        let mut task_events_stream = self.task_events_stream;
-        let mut client_events_stream = self.client_events_stream;
+        let mut task_events_stream = self.tasks_number_stream;
+        let mut client_events_stream = self.clients_connected_stream;
         let cancel = CancellationToken::new();
         let shutdown = {
             let cancel = cancel.clone();
@@ -85,14 +85,14 @@ where
 }
 
 async fn is_task_running(
-    task_events_stream: &mut watch::Receiver<RunningTasksNumber>,
+    task_events_stream: &mut RunningTasksNumberStream,
 ) -> Result<bool, watch::error::RecvError> {
     task_events_stream.changed().await?;
     Ok(task_events_stream.borrow().0 > 0)
 }
 
 async fn is_client_connected(
-    client_events_stream: &mut watch::Receiver<ClientsConnectedNumber>,
+    client_events_stream: &mut ClientsConnectedNumberStream,
 ) -> Result<bool, watch::error::RecvError> {
     client_events_stream.changed().await?;
     Ok(client_events_stream.borrow().0 > 0)
@@ -101,12 +101,14 @@ async fn is_client_connected(
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use super::*;
+
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
 
-    use super::*;
+    use crate::{application::ClientsConnectedNumber, tasks::RunningTasksNumber};
 
     const TIMEOUT: Duration = Duration::from_millis(10);
 
