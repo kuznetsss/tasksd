@@ -1,101 +1,55 @@
 use std::time::Duration;
 
 use tokio::{sync::watch, task::JoinHandle};
-use tokio_util::sync::CancellationToken;
 
 use crate::{application::ClientsConnectedNumberStream, tasks::RunningTasksNumberStream};
 
-pub struct ShutdownTimer<ShutdownFn> {
+pub fn spawn_shutdown_timer<ShutdownFn>(
     timeout: Duration,
-    tasks_number_stream: RunningTasksNumberStream,
-    clients_connected_stream: ClientsConnectedNumberStream,
+    mut tasks_number_stream: RunningTasksNumberStream,
+    mut clients_connected_stream: ClientsConnectedNumberStream,
     shutdown: ShutdownFn,
-}
-
-impl<ShutdownFn> ShutdownTimer<ShutdownFn>
+) -> JoinHandle<()>
 where
-    ShutdownFn: FnOnce() + Clone + Send + 'static,
+    ShutdownFn: FnOnce() + Send + 'static,
 {
-    pub fn new(
-        timeout: Duration,
-        tasks_number_stream: RunningTasksNumberStream,
-        clients_connected_stream: ClientsConnectedNumberStream,
-        shutdown: ShutdownFn,
-    ) -> Self {
-        Self {
-            timeout,
-            tasks_number_stream,
-            clients_connected_stream,
-            shutdown,
+    tokio::spawn(async move {
+        let mut tasks_running = tasks_number_stream.borrow().0 > 0;
+        let mut clients_connected = clients_connected_stream.borrow().0 > 0;
+        loop {
+            tokio::select! {
+                t = is_task_running(&mut tasks_number_stream) => {
+                    match t {
+                        Ok(t) => {tasks_running = t;}
+                        Err(_) => return,
+                    };
+                },
+                c = is_client_connected(&mut clients_connected_stream) => {
+                    match c {
+                        Ok(c) => { clients_connected = c; }
+                        Err(_) => return,
+                    };
+                },
+                _ = tokio::time::sleep(timeout),
+                    if !tasks_running && !clients_connected => break
+            };
         }
-    }
-
-    pub fn run(self) -> JoinHandle<()> {
-        let mut task_events_stream = self.tasks_number_stream;
-        let mut client_events_stream = self.clients_connected_stream;
-        let cancel = CancellationToken::new();
-        let shutdown = {
-            let cancel = cancel.clone();
-            let shutdown = self.shutdown;
-            move || {
-                shutdown();
-                cancel.cancel();
-            }
-        };
-        let timeout = self.timeout;
-        tokio::spawn(async move {
-            cancel
-                .run_until_cancelled(async move {
-                    let mut tasks_running = false;
-                    let mut clients_connected = false;
-                    let mut timer_handle = None;
-                    loop {
-                        if !tasks_running && !clients_connected {
-                            if timer_handle.is_none() {
-                                let shutdown = shutdown.clone();
-                                timer_handle = Some(tokio::spawn(async move {
-                                    tokio::time::sleep(timeout).await;
-                                    shutdown();
-                                }));
-                            }
-                        } else if let Some(h) = timer_handle {
-                            h.abort();
-                            timer_handle = None;
-                        }
-
-                        tokio::select! {
-                            t = is_task_running(&mut task_events_stream) => {
-                                match t {
-                                    Ok(t) => tasks_running = t,
-                                    Err(_) => break,
-                                }
-                            }
-                            c = is_client_connected(&mut client_events_stream) => {
-                                match c {
-                                    Ok(c) => clients_connected = c,
-                                    Err(_) => break,
-                                }
-                            }
-                        };
-                    }
-                })
-                .await;
-        })
-    }
+        shutdown();
+    })
 }
 
 async fn is_task_running(
-    task_events_stream: &mut RunningTasksNumberStream,
+    running_tasks_stream: &mut RunningTasksNumberStream,
 ) -> Result<bool, watch::error::RecvError> {
-    task_events_stream.changed().await?;
-    Ok(task_events_stream.borrow().0 > 0)
+    running_tasks_stream.changed().await?;
+    Ok(running_tasks_stream.borrow_and_update().0 > 0)
 }
 
 async fn is_client_connected(
     client_events_stream: &mut ClientsConnectedNumberStream,
 ) -> Result<bool, watch::error::RecvError> {
     client_events_stream.changed().await?;
-    Ok(client_events_stream.borrow().0 > 0)
+    Ok(client_events_stream.borrow_and_update().0 > 0)
 }
 
 #[cfg(test)]
@@ -115,17 +69,17 @@ mod tests {
     fn init() -> (
         watch::Sender<RunningTasksNumber>,
         watch::Sender<ClientsConnectedNumber>,
-        ShutdownTimer<impl FnOnce() + Clone + Send + 'static>,
         Arc<AtomicUsize>,
+        JoinHandle<()>,
     ) {
-        let (task_events_sender, task_events_receiver) = watch::channel(RunningTasksNumber(0));
-        let (application_events_sender, application_events_receiver) =
+        let (running_tasks_sender, running_tasks_receiver) = watch::channel(RunningTasksNumber(0));
+        let (clients_connected_sender, clients_connected_receiver) =
             watch::channel(ClientsConnectedNumber(0));
         let shutdown_call_counter = Arc::new(AtomicUsize::new(0));
-        let shutdown_timer = ShutdownTimer::new(
+        let handle = spawn_shutdown_timer(
             TIMEOUT,
-            task_events_receiver,
-            application_events_receiver,
+            running_tasks_receiver,
+            clients_connected_receiver,
             {
                 let shutdown_call_counter = shutdown_call_counter.clone();
                 move || {
@@ -135,27 +89,98 @@ mod tests {
         );
 
         (
-            task_events_sender,
-            application_events_sender,
-            shutdown_timer,
+            running_tasks_sender,
+            clients_connected_sender,
             shutdown_call_counter,
+            handle,
         )
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shutdown_is_called_when_no_events_happened() {
-        let (
-            _task_events_sender,
-            _application_events_sender,
-            shutdown_timer,
-            shutdown_call_counter,
-        ) = init();
-        let handle = shutdown_timer.run();
+        let (_running_tasks_sender, _clients_connected_sender, shutdown_call_counter, handle) =
+            init();
+
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed >= TIMEOUT);
+        assert!(elapsed < 2 * TIMEOUT);
+        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_is_not_called_when_tasks_are_running() {
+        let (running_tasks_sender, _clients_connected_sender, shutdown_call_counter, handle) =
+            init();
+        let mut handle = tokio_test::task::spawn(handle);
+        running_tasks_sender.send(RunningTasksNumber(1)).unwrap();
+
+        tokio::time::sleep(TIMEOUT * 2).await;
+        assert!(handle.poll().is_pending());
+        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_is_not_called_when_clients_are_connected() {
+        let (_running_tasks_sender, clients_connected_sender, shutdown_call_counter, handle) =
+            init();
+        let mut handle = tokio_test::task::spawn(handle);
+        clients_connected_sender
+            .send(ClientsConnectedNumber(1))
+            .unwrap();
+
+        tokio::time::sleep(TIMEOUT * 2).await;
+        assert!(handle.poll().is_pending());
+        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_is_called_after_everything_is_finished() {
+        let (running_tasks_sender, clients_connected_sender, shutdown_call_counter, handle) =
+            init();
+        let mut handle = tokio_test::task::spawn(handle);
+        clients_connected_sender
+            .send(ClientsConnectedNumber(1))
+            .unwrap();
+        running_tasks_sender.send(RunningTasksNumber(1)).unwrap();
+
+        tokio::time::sleep(TIMEOUT * 2).await;
+        assert!(handle.poll().is_pending());
+        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 0);
+
+        running_tasks_sender.send(RunningTasksNumber(0)).unwrap();
+
+        tokio::time::sleep(TIMEOUT * 2).await;
+        assert!(handle.poll().is_pending());
+        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 0);
+
+        clients_connected_sender
+            .send(ClientsConnectedNumber(0))
+            .unwrap();
+
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .unwrap()
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed >= TIMEOUT);
+        assert!(elapsed < 2 * TIMEOUT);
+        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_is_not_called_when_receivers_are_dropped() {
+        let (_, _, shutdown_call_counter, handle) = init();
 
         tokio::time::timeout(Duration::from_secs(1), handle)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 1);
+        assert_eq!(shutdown_call_counter.load(Ordering::Relaxed), 0);
     }
 }
