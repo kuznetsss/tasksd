@@ -80,7 +80,6 @@ A few reasons:
     once both races are fixed
 - [x] Refactor event-ordering gates: make `Task` gate-free
 - [ ] shutdown period cli option - when to shutdown if there are no tasks running and no clients connected
-    - Use shutdown timer in application
     - Add integration tests
 - [ ] Support graceful shutdown by `SIGTERM`
 - [ ] Switch output stream to Vec<u8>

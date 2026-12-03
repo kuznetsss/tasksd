@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, warn};
 
 use crate::{
-    application::client_counter::ClientCounter,
+    application::{client_counter::ClientCounter, shutdown_timer::spawn_shutdown_timer},
     tasks::TaskManager,
     transport::UnixSocketServer,
     utils::tracker::{PanicHandler, WrappedTaskTracker},
@@ -60,19 +60,35 @@ impl Application {
                 .as_str()
                 .unwrap_or("<not displayable>")
         );
+
         let server = UnixSocketServer::new_unix_socket(&cli_args.unix_socket_path)?;
         let root_cancellation = CancellationToken::new();
         let accepting_cancellation = root_cancellation.child_token();
+        let task_manager = TaskManager::new(cli_args.process_buffer_size);
+        let client_counter = ClientCounter::new();
+
+        if let Some(timeout) = cli_args.shutdown_period {
+            let shutdown_trigger = shutdown_trigger.clone();
+            spawn_shutdown_timer(
+                Duration::from_secs(timeout),
+                task_manager.running_tasks_number_stream(),
+                client_counter.stream(),
+                move || {
+                    shutdown_trigger.request_shutdown();
+                },
+            );
+        }
+
         Ok(Self {
             root_cancellation,
             accepting_cancellation,
             server,
-            task_manager: TaskManager::new(cli_args.process_buffer_size),
+            task_manager,
             shutdown_complete: AtomicBool::new(false),
             graceful_period: Duration::from_secs(cli_args.graceful_period),
             shutdown_trigger,
             session_jobs: Arc::new(WrappedTaskTracker::new(PanicHandler::new_aborting())),
-            client_counter: ClientCounter::new().into(),
+            client_counter: client_counter.into(),
         }
         .into())
     }

@@ -30,5 +30,5 @@ pub struct CliOptions {
 
     /// Period in seconds to shutdown after no task is running and no client is connected
     #[arg(short = 's', long)]
-    pub shutdown_period: Option<usize>
+    pub shutdown_period: Option<u64>
 }

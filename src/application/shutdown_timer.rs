@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use tokio::{sync::watch, task::JoinHandle};
+use tracing::info;
 
 use crate::{application::ClientsConnectedNumberStream, tasks::RunningTasksNumberStream};
 
@@ -34,6 +35,7 @@ where
                     if !tasks_running && !clients_connected => break
             };
         }
+        info!("No activity for {timeout:?}, shutting down");
         shutdown();
     })
 }
