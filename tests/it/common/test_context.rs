@@ -27,11 +27,11 @@ impl TestContext {
         self.app.clone()
     }
 
-    pub fn spawn_app_run(&self) {
+    pub fn spawn_app_run(&self) -> JoinHandle<()> {
         let app = self.app();
         tokio::spawn(async move {
             app.run().await;
-        });
+        })
     }
 
     pub async fn shutdown(&self) {
