@@ -1,5 +1,4 @@
 use tokio::sync::watch;
-use tracing::warn;
 
 #[derive(Debug, Clone)]
 pub struct ClientsConnectedNumber(pub usize);
@@ -35,9 +34,8 @@ impl ClientCounter {
     }
 
     fn send(&self) {
-        if let Err(e) = self.stream.send(ClientsConnectedNumber(self.counter)) {
-            warn!("error sending client counter value {e}");
-        }
+        // It's normal for sending to fail, e.g. during shutdown or if shutdown timer is disabled
+        let _ = self.stream.send(ClientsConnectedNumber(self.counter));
     }
 }
 

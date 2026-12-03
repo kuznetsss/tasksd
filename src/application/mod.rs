@@ -22,7 +22,10 @@ use std::{
 
 use anyhow::Result;
 use rustix::{path::Arg, process::Signal};
-use tokio::{sync::watch, task::JoinSet};
+use tokio::{
+    sync::watch,
+    task::{JoinHandle, JoinSet},
+};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, warn};
 
@@ -47,6 +50,7 @@ pub struct Application {
     shutdown_trigger: ShutdownTrigger,
     session_jobs: Arc<WrappedTaskTracker>,
     client_counter: Mutex<ClientCounter>,
+    shutdown_timer_handle: Option<JoinHandle<()>>,
 }
 
 pub type ClientsConnectedNumberStream = watch::Receiver<ClientsConnectedNumber>;
@@ -67,7 +71,7 @@ impl Application {
         let task_manager = TaskManager::new(cli_args.process_buffer_size);
         let client_counter = ClientCounter::new();
 
-        if let Some(timeout) = cli_args.shutdown_period {
+        let shutdown_timer_handle = cli_args.shutdown_period.map(|timeout| {
             let shutdown_trigger = shutdown_trigger.clone();
             spawn_shutdown_timer(
                 Duration::from_secs(timeout),
@@ -76,8 +80,8 @@ impl Application {
                 move || {
                     shutdown_trigger.request_shutdown();
                 },
-            );
-        }
+            )
+        });
 
         Ok(Self {
             root_cancellation,
@@ -89,6 +93,7 @@ impl Application {
             shutdown_trigger,
             session_jobs: Arc::new(WrappedTaskTracker::new(PanicHandler::new_aborting())),
             client_counter: client_counter.into(),
+            shutdown_timer_handle,
         }
         .into())
     }
@@ -154,6 +159,10 @@ impl Application {
         self.accepting_cancellation.cancel();
 
         info!("Shutdown, sending SIGTERM to all running tasks");
+
+        if let Some(h) = self.shutdown_timer_handle.as_ref() {
+            h.abort();
+        }
 
         self.task_manager.send_signal_to_all_tasks(Signal::TERM);
 

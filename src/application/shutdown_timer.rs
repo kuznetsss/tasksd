@@ -14,6 +14,7 @@ pub fn spawn_shutdown_timer<ShutdownFn>(
 where
     ShutdownFn: FnOnce() + Send + 'static,
 {
+    info!("Starting shutdown timer with timeout: {timeout:?}");
     tokio::spawn(async move {
         let mut tasks_running = tasks_number_stream.borrow().0 > 0;
         let mut clients_connected = clients_connected_stream.borrow().0 > 0;

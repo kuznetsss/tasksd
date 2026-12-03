@@ -5,7 +5,6 @@ use std::{
     sync::{Arc, Mutex, RwLock, atomic::AtomicUsize},
 };
 use tokio::sync::watch;
-use tracing::warn;
 
 use crate::{
     api::TaskExitStatus,
@@ -214,10 +213,8 @@ impl TaskManager {
     }
 
     fn send_running_tasks_number(&self, event: RunningTasksNumber) {
-        let send_result = self.running_tasks_number_stream.send(event);
-        if let Err(e) = send_result {
-            warn!("Error sending task manager event: {e}");
-        }
+        // It's normal for sending to fail, e.g. during shutdown or if shutdown timer is disabled
+        let _ = self.running_tasks_number_stream.send(event);
     }
 }
 
