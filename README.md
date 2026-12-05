@@ -79,8 +79,7 @@ A few reasons:
 - [x] Enable `task_set_subscribe_when_task_has_finished` in `tests/it/task_set_subscribe.rs`
     once both races are fixed
 - [x] Refactor event-ordering gates: make `Task` gate-free
-- [ ] shutdown period cli option - when to shutdown if there are no tasks running and no clients connected
-    - Add integration tests
+- [x] shutdown period cli option - when to shutdown if there are no tasks running and no clients connected
 - [ ] Support graceful shutdown by `SIGTERM`
 - [ ] Switch output stream to Vec<u8>
 - [ ] Use `thiserror` crate

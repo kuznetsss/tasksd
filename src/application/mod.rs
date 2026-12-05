@@ -16,7 +16,7 @@ pub use logger::setup_logger;
 pub use shutdown_handler::{Armed, ShutdownHandler, ShutdownTrigger, ShuttingDown};
 
 use std::{
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -49,14 +49,14 @@ pub struct Application {
     graceful_period: Duration,
     shutdown_trigger: ShutdownTrigger,
     session_jobs: Arc<WrappedTaskTracker>,
-    client_counter: Mutex<ClientCounter>,
+    client_counter: ClientCounter,
     shutdown_timer_handle: Option<JoinHandle<()>>,
 }
 
 pub type ClientsConnectedNumberStream = watch::Receiver<ClientsConnectedNumber>;
 
 impl Application {
-    pub fn new(cli_args: CliOptions, shutdown_trigger: ShutdownTrigger) -> Result<Arc<Self>> {
+    pub fn new(cli_args: CliOptions, shutdown_trigger: ShutdownTrigger) -> Result<Self> {
         info!(
             "Opening unix socket: {}",
             &cli_args
@@ -92,13 +92,12 @@ impl Application {
             graceful_period: Duration::from_secs(cli_args.graceful_period),
             shutdown_trigger,
             session_jobs: Arc::new(WrappedTaskTracker::new(PanicHandler::new_aborting())),
-            client_counter: client_counter.into(),
+            client_counter,
             shutdown_timer_handle,
-        }
-        .into())
+        })
     }
 
-    pub async fn run(self: &Arc<Self>) {
+    pub async fn run(&self) {
         info!("Listening for incoming connection");
         let mut client_id = 0_usize;
         while let Some(connection) = self
@@ -118,7 +117,7 @@ impl Application {
                 let cancellation_token = self.root_cancellation.child_token();
                 let task_manager = self.task_manager.clone();
                 let shutdown_trigger = self.shutdown_trigger.clone();
-                let client_counter_guard = ClientsCounterGuard::new(self.clone());
+                let client_counter_guard = ClientsCounterGuard::new(self.client_counter.clone());
                 async move {
                     info!("Client connected");
                     let session = Session::new(
@@ -225,18 +224,18 @@ impl Drop for Application {
 
 #[derive(Debug)]
 struct ClientsCounterGuard {
-    application: Arc<Application>,
+    client_counter: ClientCounter,
 }
 
 impl ClientsCounterGuard {
-    fn new(application: Arc<Application>) -> Self {
-        application.client_counter.lock().unwrap().increment();
-        Self { application }
+    fn new(client_counter: ClientCounter) -> Self {
+        client_counter.increment();
+        Self { client_counter }
     }
 }
 
 impl Drop for ClientsCounterGuard {
     fn drop(&mut self) {
-        self.application.client_counter.lock().unwrap().decrement();
+        self.client_counter.decrement();
     }
 }

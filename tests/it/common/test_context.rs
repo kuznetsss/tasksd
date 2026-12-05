@@ -87,7 +87,7 @@ impl TestContextBuilder {
             socket_path = self.cli_args.unix_socket_path.clone();
         }
         let shutdown_handler = ShutdownHandler::default();
-        let app = Application::new(self.cli_args, shutdown_handler.trigger())?;
+        let app = Arc::new(Application::new(self.cli_args, shutdown_handler.trigger())?);
         Ok(TestContext {
             _tmp_dir: tmp_dir,
             socket_path,

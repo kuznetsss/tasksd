@@ -3,39 +3,32 @@ use tokio::sync::watch;
 #[derive(Debug, Clone)]
 pub struct ClientsConnectedNumber(pub usize);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::application) struct ClientCounter {
-    counter: usize,
     stream: watch::Sender<ClientsConnectedNumber>,
 }
 
 impl ClientCounter {
     pub(in crate::application) fn new() -> Self {
         let (stream, _) = watch::channel(ClientsConnectedNumber(0));
-        Self { counter: 0, stream }
+        Self { stream }
     }
 
     pub(in crate::application) fn stream(&self) -> watch::Receiver<ClientsConnectedNumber> {
         self.stream.subscribe()
     }
 
-    pub(in crate::application) fn increment(&mut self) {
-        self.counter += 1;
-        self.send();
+    pub(in crate::application) fn increment(&self) {
+        self.stream.send_modify(|v| {
+            v.0 += 1;
+        });
     }
 
-    pub(in crate::application) fn decrement(&mut self) {
-        assert!(
-            self.counter > 0,
-            "Trying to decrement ClientCounter which is 0"
-        );
-        self.counter -= 1;
-        self.send();
-    }
-
-    fn send(&self) {
-        // It's normal for sending to fail, e.g. during shutdown or if shutdown timer is disabled
-        let _ = self.stream.send(ClientsConnectedNumber(self.counter));
+    pub(in crate::application) fn decrement(&self) {
+        self.stream.send_modify(|v| {
+            assert!(v.0 > 0, "Trying to decrement ClientCounter which is 0");
+            v.0 -= 1;
+        });
     }
 }
 
@@ -56,7 +49,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_counter_sends_updates() {
-        let mut c = ClientCounter::new();
+        let c = ClientCounter::new();
         let mut stream = c.stream();
 
         c.increment();
@@ -68,7 +61,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_counter_survives_dropped_receiver() {
-        let mut c = ClientCounter::new();
+        let c = ClientCounter::new();
         let _ = c.stream();
         c.increment();
         c.decrement();
@@ -77,7 +70,7 @@ mod tests {
     #[tokio::test]
     #[should_panic]
     async fn client_counter_panics_when_decrementing_zero() {
-        let mut c = ClientCounter::new();
+        let c = ClientCounter::new();
         let _stream = c.stream();
         c.decrement();
     }

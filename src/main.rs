@@ -1,6 +1,8 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
+use std::sync::Arc;
+
 use tasksd::application::{Application, CliOptions, ShutdownHandler, setup_logger};
 
 use clap::Parser;
@@ -22,7 +24,7 @@ fn main() -> anyhow::Result<()> {
         .unwrap()
         .block_on(async move {
             let shutdown_handler = ShutdownHandler::new();
-            let application = Application::new(cli_args, shutdown_handler.trigger())?;
+            let application = Arc::new(Application::new(cli_args, shutdown_handler.trigger())?);
             let app_run = tokio::spawn({
                 let application = application.clone();
                 async move {

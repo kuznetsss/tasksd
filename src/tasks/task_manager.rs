@@ -635,21 +635,24 @@ mod tests {
             stream.borrow().to_owned()
         };
 
-        let CreatedTaskInfo { task: ls_task, .. } = tm.spawn("ls", &[], None).unwrap();
+        let CreatedTaskInfo { task: task1, .. } = tm.spawn("cat", &[], None).unwrap();
         let event = recv_event().await;
         assert_matches!(event, RunningTasksNumber(1));
 
-        let CreatedTaskInfo { task: cat_task, .. } = tm.spawn("cat", &[], None).unwrap();
+        let CreatedTaskInfo { task: task2, .. } = tm.spawn("cat", &[], None).unwrap();
         let event = recv_event().await;
         assert_matches!(event, RunningTasksNumber(2));
 
-        ls_task.join().await;
+        task1.send_signal(Signal::KILL).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task1.join())
+            .await
+            .unwrap();
 
         let event = recv_event().await;
         assert_matches!(event, RunningTasksNumber(1));
 
-        cat_task.send_signal(Signal::KILL).unwrap();
-        tokio::time::timeout(Duration::from_secs(1), cat_task.join())
+        task2.send_signal(Signal::KILL).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task2.join())
             .await
             .unwrap();
 

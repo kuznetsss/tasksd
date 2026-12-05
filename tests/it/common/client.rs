@@ -344,6 +344,7 @@ impl<'c> ExpectationBuilder<'c> {
         } = self;
         while !expectations.is_empty() {
             let json = client.read_json().await?;
+            dbg!(&json);
             match expectations.iter().position(|e| e.verify(&json)) {
                 Some(p) => expectations.remove(p),
                 None => bail!("Unexpected message: {json}"),
