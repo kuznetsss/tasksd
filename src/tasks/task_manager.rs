@@ -4,6 +4,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, RwLock, atomic::AtomicUsize},
 };
+use tokio::sync::watch;
 
 use crate::{
     api::TaskExitStatus,
@@ -32,12 +33,16 @@ impl std::fmt::Display for TaskId {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct RunningTasksNumber(pub usize);
+
 #[derive(Debug)]
 pub struct TaskManager {
     task_output_buffer_capacity: usize,
     tasks: RwLock<TaskRegistry>,
     next_id: AtomicUsize,
     completion_coroutines: Mutex<Option<WrappedTaskTracker>>,
+    running_tasks_number_stream: watch::Sender<RunningTasksNumber>,
 }
 
 #[derive(Debug)]
@@ -69,9 +74,12 @@ pub struct RunningTaskHandle {
     pub exit_notification_gate: TaskExitNotificationGate,
 }
 
+pub type RunningTasksNumberStream = watch::Receiver<RunningTasksNumber>;
+
 impl TaskManager {
     pub fn new(task_output_buffer_capacity: usize) -> Arc<Self> {
         const FINISHED_TASKS_CAPACITY: usize = 100;
+        let (running_tasks_number_stream, _) = watch::channel(RunningTasksNumber(0));
         Arc::new(Self {
             task_output_buffer_capacity,
             tasks: RwLock::new(TaskRegistry::new(FINISHED_TASKS_CAPACITY)),
@@ -79,6 +87,7 @@ impl TaskManager {
             completion_coroutines: Mutex::new(Some(WrappedTaskTracker::new(
                 PanicHandler::new_aborting(),
             ))),
+            running_tasks_number_stream,
         })
     }
 
@@ -106,11 +115,11 @@ impl TaskManager {
         let (task, events_stream) = Task::new(task_info, self.task_output_buffer_capacity)?;
         let (exit_notification_gate, exit_notification_gate_guard) = gate();
         let task = Arc::new(task);
-        self.tasks.write().expect("RwLock is poisoned").add_running(
-            task_id,
-            task.clone(),
-            exit_notification_gate_guard,
-        );
+        {
+            let mut tasks = self.tasks.write().expect("RwLock is poisoned");
+            tasks.add_running(task_id, task.clone(), exit_notification_gate_guard);
+            self.send_running_tasks_number(RunningTasksNumber(tasks.iter_running().len()));
+        }
         self.spawn_task_completion(completion_coroutines, task.clone(), task_id);
         Ok(CreatedTaskInfo {
             task,
@@ -180,6 +189,10 @@ impl TaskManager {
         list
     }
 
+    pub fn running_tasks_number_stream(&self) -> RunningTasksNumberStream {
+        self.running_tasks_number_stream.subscribe()
+    }
+
     fn spawn_task_completion(
         self: &Arc<Self>,
         completion_coroutines: &WrappedTaskTracker,
@@ -193,9 +206,15 @@ impl TaskManager {
                     let finished_task = task.join().await;
                     let mut tasks = this.tasks.write().unwrap();
                     tasks.mark_finished(task_id, finished_task);
+                    this.send_running_tasks_number(RunningTasksNumber(tasks.iter_running().len()));
                 }
             })
             .expect("Should never happen because of mutex");
+    }
+
+    fn send_running_tasks_number(&self, event: RunningTasksNumber) {
+        // It's normal for sending to fail, e.g. during shutdown or if shutdown timer is disabled
+        let _ = self.running_tasks_number_stream.send(event);
     }
 }
 
@@ -601,5 +620,54 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&json_str).unwrap(),
             expected_json
         );
+    }
+
+    #[tokio::test]
+    async fn running_tasks_number_stream_sends() {
+        let tm = TaskManager::new(TASK_OUTPUT_BUFFER_CAPACITY);
+
+        let mut stream = tm.running_tasks_number_stream();
+        let mut recv_event = async move || {
+            tokio::time::timeout(Duration::from_secs(1), stream.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            stream.borrow().to_owned()
+        };
+
+        let CreatedTaskInfo { task: task1, .. } = tm.spawn("cat", &[], None).unwrap();
+        let event = recv_event().await;
+        assert_matches!(event, RunningTasksNumber(1));
+
+        let CreatedTaskInfo { task: task2, .. } = tm.spawn("cat", &[], None).unwrap();
+        let event = recv_event().await;
+        assert_matches!(event, RunningTasksNumber(2));
+
+        task1.send_signal(Signal::KILL).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task1.join())
+            .await
+            .unwrap();
+
+        let event = recv_event().await;
+        assert_matches!(event, RunningTasksNumber(1));
+
+        task2.send_signal(Signal::KILL).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task2.join())
+            .await
+            .unwrap();
+
+        let event = recv_event().await;
+        assert_matches!(event, RunningTasksNumber(0));
+
+        tm.join().await;
+    }
+
+    #[tokio::test]
+    async fn running_tasks_number_stream_survives_no_recievers() {
+        let tm = TaskManager::new(TASK_OUTPUT_BUFFER_CAPACITY);
+
+        let CreatedTaskInfo { task: ls_task, .. } = tm.spawn("ls", &[], None).unwrap();
+        ls_task.join().await;
+        tm.join().await;
     }
 }

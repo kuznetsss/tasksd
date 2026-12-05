@@ -27,11 +27,11 @@ impl TestContext {
         self.app.clone()
     }
 
-    pub fn spawn_app_run(&self) {
+    pub fn spawn_app_run(&self) -> JoinHandle<()> {
         let app = self.app();
         tokio::spawn(async move {
             app.run().await;
-        });
+        })
     }
 
     pub async fn shutdown(&self) {
@@ -68,6 +68,7 @@ impl TestContextBuilder {
             graceful_period: 1,
             quiet: false,
             log_file: None,
+            shutdown_period: None,
         };
         Self { cli_args }
     }
@@ -86,11 +87,11 @@ impl TestContextBuilder {
             socket_path = self.cli_args.unix_socket_path.clone();
         }
         let shutdown_handler = ShutdownHandler::default();
-        let app = Application::new(self.cli_args, shutdown_handler.trigger())?;
+        let app = Arc::new(Application::new(self.cli_args, shutdown_handler.trigger())?);
         Ok(TestContext {
             _tmp_dir: tmp_dir,
             socket_path,
-            app: Arc::new(app),
+            app,
             shutdown_handler: Some(shutdown_handler),
         })
     }
