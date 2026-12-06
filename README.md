@@ -80,7 +80,7 @@ A few reasons:
     once both races are fixed
 - [x] Refactor event-ordering gates: make `Task` gate-free
 - [x] shutdown period cli option - when to shutdown if there are no tasks running and no clients connected
-- [ ] Support graceful shutdown by `SIGTERM`
+- [x] Support graceful shutdown by `SIGTERM`
 - [ ] Switch output stream to Vec<u8>
 - [ ] Use `thiserror` crate
 - [ ] Add a parameter to adjust RecentFinishedTasks size
