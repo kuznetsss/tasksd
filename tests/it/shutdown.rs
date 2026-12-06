@@ -106,9 +106,19 @@ async fn shutdown_sends_sigkill_after_ignoring_sigterm() {
     assert!(client.is_disconnected().await);
 }
 
+async fn running_app_real_shutdown_handler() -> (TestContext, Client) {
+    let ctx = TestContextBuilder::new()
+        .with_real_shutdown_handler()
+        .build()
+        .unwrap();
+    ctx.spawn_app_run();
+    let client = ctx.make_client().await;
+    (ctx, client)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_request_is_answered_before_exiting() {
-    let (mut ctx, mut client) = running_app().await;
+    let (mut ctx, mut client) = running_app_real_shutdown_handler().await;
     let watcher = ctx.spawn_shutdown_watcher();
 
     client.shutdown().await.unwrap();
@@ -128,7 +138,7 @@ async fn shutdown_request_is_answered_before_exiting() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_request_sends_sigterm_to_running_tasks() {
-    let (mut ctx, mut client) = running_app().await;
+    let (mut ctx, mut client) = running_app_real_shutdown_handler().await;
     let watcher = ctx.spawn_shutdown_watcher();
 
     client.task_start("cat", &[], true).await.unwrap();
@@ -164,6 +174,7 @@ async fn shutdown_request_sends_sigterm_to_running_tasks() {
 async fn second_shutdown_request_while_shutting_down_is_harmless() {
     let mut ctx = TestContextBuilder::new()
         .adjust_cli_args(|c| c.graceful_period = 10)
+        .with_real_shutdown_handler()
         .build()
         .unwrap();
     ctx.spawn_app_run();

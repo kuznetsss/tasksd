@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
-use tasksd::application::{Application, Armed, CliOptions, ShutdownHandler};
+use tasksd::application::{Application, Armed, CliOptions, ShutdownHandler, ShutdownTrigger};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
@@ -39,10 +39,7 @@ impl TestContext {
     }
 
     pub fn spawn_shutdown_watcher(&mut self) -> JoinHandle<()> {
-        let shutdown_handler = self
-            .shutdown_handler
-            .take()
-            .expect("shutdown watcher is already spawned");
+        let shutdown_handler = self.shutdown_handler.take().expect("no shutdown handler");
         let app = self.app();
         tokio::spawn(async move {
             shutdown_handler.wait_for_shutdown().await;
@@ -57,6 +54,7 @@ impl TestContext {
 
 pub struct TestContextBuilder {
     cli_args: CliOptions,
+    real_shutdown_handler: bool,
 }
 
 impl TestContextBuilder {
@@ -70,11 +68,19 @@ impl TestContextBuilder {
             log_file: None,
             shutdown_period: None,
         };
-        Self { cli_args }
+        Self {
+            cli_args,
+            real_shutdown_handler: false,
+        }
     }
 
     pub fn adjust_cli_args<F: FnOnce(&mut CliOptions)>(mut self, f: F) -> Self {
         f(&mut self.cli_args);
+        self
+    }
+
+    pub fn with_real_shutdown_handler(mut self) -> Self {
+        self.real_shutdown_handler = true;
         self
     }
 
@@ -86,13 +92,23 @@ impl TestContextBuilder {
         } else {
             socket_path = self.cli_args.unix_socket_path.clone();
         }
-        let shutdown_handler = ShutdownHandler::default();
-        let app = Arc::new(Application::new(self.cli_args, shutdown_handler.trigger())?);
+        let shutdown_handler = if self.real_shutdown_handler {
+            Some(ShutdownHandler::default())
+        } else {
+            None
+        };
+
+        let app = Arc::new(Application::new(
+            self.cli_args,
+            shutdown_handler
+                .as_ref()
+                .map_or_else(ShutdownTrigger::new_fake, |s| s.trigger()),
+        )?);
         Ok(TestContext {
             _tmp_dir: tmp_dir,
             socket_path,
             app,
-            shutdown_handler: Some(shutdown_handler),
+            shutdown_handler,
         })
     }
 }

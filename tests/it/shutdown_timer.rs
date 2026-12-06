@@ -14,6 +14,7 @@ async fn shutdown_timer_shuts_down_application() {
         .adjust_cli_args(|cli| {
             cli.shutdown_period = Some(timeout);
         })
+        .with_real_shutdown_handler()
         .build()
         .unwrap();
     let timeout = Duration::from_secs(timeout);
@@ -40,6 +41,7 @@ async fn shutdown_timer_doesnt_go_off_when_client_is_connected() {
         .adjust_cli_args(|cli| {
             cli.shutdown_period = Some(timeout);
         })
+        .with_real_shutdown_handler()
         .build()
         .unwrap();
     let timeout = Duration::from_secs(timeout);
@@ -70,6 +72,7 @@ async fn shutdown_timer_doesnt_go_off_when_task_is_running() {
         .adjust_cli_args(|cli| {
             cli.shutdown_period = Some(timeout);
         })
+        .with_real_shutdown_handler()
         .build()
         .unwrap();
     let timeout = Duration::from_secs(timeout);

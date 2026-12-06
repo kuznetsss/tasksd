@@ -10,6 +10,7 @@ pub struct Armed {
     rx: watch::Receiver<bool>,
     had_ctrl_c: bool,
     sigint: Signal,
+    sigterm: Signal,
 }
 
 #[derive(Debug)]
@@ -33,6 +34,12 @@ impl ShutdownTrigger {
         // Already shutting down if failed
         let _ = self.tx.send(true);
     }
+
+    /// Tests only constructor of a detached noop ShutdownTrigger
+    pub fn new_fake() -> Self {
+        let (tx, _) = watch::channel(false);
+        Self { tx }
+    }
 }
 
 impl ShutdownHandler<Armed> {
@@ -44,6 +51,8 @@ impl ShutdownHandler<Armed> {
                 rx,
                 sigint: tokio::signal::unix::signal(SignalKind::interrupt())
                     .expect("Failed to listen for Ctrl-C"),
+                sigterm: tokio::signal::unix::signal(SignalKind::terminate())
+                    .expect("Failed to listen for SIGTERM"),
                 had_ctrl_c: false,
             },
         }
@@ -60,12 +69,16 @@ impl ShutdownHandler<Armed> {
             tx: _tx,
             mut rx,
             mut sigint,
+            mut sigterm,
             mut had_ctrl_c,
         } = self.state;
         tokio::select! {
             _ = sigint.recv() => {
                 info!("Got Ctrl-C, initiating shutdown...");
                 had_ctrl_c = true;
+            },
+            _ = sigterm.recv() => {
+                info!("Got SIGTERM, initiating shutdown...");
             },
             r = rx.wait_for(|&v| v) => {
                 info!("Received internal shutdown signal, initiating shutdown...");
