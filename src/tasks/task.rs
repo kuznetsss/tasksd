@@ -268,15 +268,12 @@ impl Task {
     async fn read_loop<R: AsyncRead + Unpin>(stream: R, sender: mpsc::Sender<String>) {
         let mut stream = BufReader::new(stream);
         loop {
-            // TODO: switch to bytes
-            // let mut buf = Vec::new();
-            // let read_bytes = stream.read_until(b'\n', &mut buf).await;
-            let mut buf = String::new();
-            match stream.read_line(&mut buf).await {
+            let mut buf = Vec::new();
+            match stream.read_until(b'\n', &mut buf).await {
                 Ok(0) => break, // EOF
                 Ok(_) => {
                     sender
-                        .send(buf)
+                        .send(String::from_utf8_lossy_owned(buf))
                         .await
                         .expect("Sending should be always fine");
                 }
@@ -523,6 +520,21 @@ mod tests {
 
         let err = task.events_stream().unwrap_err();
         assert!(matches!(err, TaskError::AlreadyExited));
+        task.join().await;
+    }
+
+    #[tokio::test]
+    async fn output_binary_data_is_lossy() {
+        let (task, mut events) =
+            make_task("printf", &[r"\377hello\n"], current_dir().unwrap()).unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_matches!(
+            event,
+            TaskEvent::Output(o) if o.content == "�hello\n"
+        );
         task.join().await;
     }
 

@@ -83,6 +83,12 @@ everything it spawns form one process group (see
 [`task.send_signal`](#tasksend_signal)). Stdout and stderr are merged into a
 single line-numbered output stream in arrival order.
 
+Each output line includes its trailing `\n`, except possibly the last line of
+the stream if the task did not end its output with a newline. Output is decoded
+as UTF-8 line by line; invalid byte sequences are replaced with U+FFFD (`�`), so
+non-UTF-8 output is delivered lossily and the original bytes cannot be
+recovered.
+
 The task is **not** attached to a terminal, so programs that switch to block
 buffering when stdout is not a tty deliver their output in chunks rather than
 line by line, and programs that colourise conditionally will not.
@@ -596,14 +602,14 @@ Emitted for each line of output a subscribed task produces.
 | Field         | Type    | Description                                          |
 | ------------- | ------- | ---------------------------------------------------- |
 | `task_id`     | integer | Task that produced the output.                       |
-| `line`        | string  | A single line of output.                             |
+| `line`        | string  | A line of output. See [`task.start`](#taskstart).    |
 | `line_number` | integer | Zero-based index of the line in the task's output.   |
 
 ```json
 {
   "jsonrpc": "2.0",
   "method": "task.output",
-  "params": { "task_id": 1, "line": "total 0", "line_number": 0 }
+  "params": { "task_id": 1, "line": "total 0\n", "line_number": 0 }
 }
 ```
 
