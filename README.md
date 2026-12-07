@@ -81,7 +81,7 @@ A few reasons:
 - [x] Refactor event-ordering gates: make `Task` gate-free
 - [x] shutdown period cli option - when to shutdown if there are no tasks running and no clients connected
 - [x] Support graceful shutdown by `SIGTERM`
-- [ ] Switch output stream to Vec<u8>
+- [x] Support binary output with lossy conversion
 - [ ] Use `thiserror` crate
 - [ ] Add a parameter to adjust RecentFinishedTasks size
 
